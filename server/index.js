@@ -146,6 +146,26 @@ app.get('/api/users', authMiddleware, (req, res, next) => {
   }
 });
 
+// ── Client build and version endpoint ────────────────────────────────────────
+// In production, Express always serves the Vite-built React SPA.
+// In development, Express serves it too *if* client/dist exists — this lets you
+// run the whole app on a single port (3001) for demos via a tunnel (ngrok etc.)
+// without running the Vite dev server. Normal local dev still works: if
+// client/dist doesn't exist, Express only serves /api and you use Vite on 5173.
+const clientHosting = require('./clientHosting');
+const clientDist = path.join(__dirname, '..', 'client', 'dist');
+const releaseLedger = process.env.QMS_RELEASE_FILE || (IS_PROD ? path.join(__dirname, 'data', 'releases.json') : null);
+const clientRelease = clientHosting.loadClient(clientDist, releaseLedger);
+if (clientRelease) {
+  console.log(`[Startup] Client v${clientRelease.build.version} (build ${clientRelease.build.buildId}` +
+    `${clientRelease.build.commit ? `, commit ${clientRelease.build.commit}` : ''}).`);
+} else if (IS_PROD) {
+  console.warn('[Startup] client/dist not found — run "npm run build" in the client directory first.');
+}
+
+// Public: the login screen checks it before anyone signs in. No auth, no DB.
+app.get('/api/version', clientHosting.versionHandler(clientRelease));
+
 // Health check — probes the DB so IIS / PM2 / uptime monitors can detect a
 // broken database connection rather than just a running Node process.
 app.get('/health', (req, res) => {
@@ -160,24 +180,15 @@ app.get('/health', (req, res) => {
   }
 });
 
-// ── Static file serving ──────────────────────────────────────────────────────
-// In production, Express always serves the Vite-built React SPA.
-// In development, Express serves it too *if* client/dist exists — this lets you
-// run the whole app on a single port (3001) for demos via a tunnel (ngrok etc.)
-// without running the Vite dev server. Normal local dev still works: if
-// client/dist doesn't exist, Express only serves /api and you use Vite on 5173.
-const clientDist = path.join(__dirname, '..', 'client', 'dist');
-const serveClient = IS_PROD || fs.existsSync(clientDist);
+// Unknown API paths answer as an API, never with the SPA page.
+app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
-if (serveClient) {
-  if (fs.existsSync(clientDist)) {
-    const ledger = process.env.QMS_RELEASE_FILE || (IS_PROD ? path.join(__dirname, 'data', 'releases.json') : null);
-    require('./clientHosting').mountClient(app, clientDist, ledger);
-    if (!IS_PROD) {
-      console.log('[Startup] Serving built client from client/dist (demo / single-port mode).');
-    }
-  } else if (IS_PROD) {
-    console.warn('[Startup] client/dist not found — run "npm run build" in the client directory first.');
+// ── Static file serving ──────────────────────────────────────────────────────
+// Registered last: its catch-all serves index.html for React Router routes.
+if (clientRelease) {
+  clientHosting.mountClient(app, clientDist, clientRelease);
+  if (!IS_PROD) {
+    console.log('[Startup] Serving built client from client/dist (demo / single-port mode).');
   }
 }
 

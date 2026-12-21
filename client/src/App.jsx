@@ -1,6 +1,8 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import { useEffect } from 'react'
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { getToken, getUser } from './lib/auth'
 import { canAccessRoute } from './lib/nav'
+import { routeChanged } from './lib/updateWork'
 import Layout from './components/Layout'
 import Login from './pages/Login'
 import Dashboard from './pages/Dashboard'
@@ -43,9 +45,17 @@ function RoleRoute({ path, children }) {
   return canAccessRoute(path, getUser()) ? children : <Navigate to="/" replace />
 }
 
+// Moving to another page unmounts the previous one; tell the update guard.
+function RouteWorkReset() {
+  const { pathname } = useLocation()
+  useEffect(() => routeChanged(pathname), [pathname])
+  return null
+}
+
 export default function App() {
   return (
     <BrowserRouter>
+      <RouteWorkReset />
       <Routes>
         <Route
           path="/login"

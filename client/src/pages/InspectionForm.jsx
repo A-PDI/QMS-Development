@@ -1,4 +1,5 @@
 import { beginOperation } from '../lib/updateWork'
+import { useUnsavedWork } from '../hooks/useUnsavedWork'
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { Save, CheckSquare, ChevronDown, ChevronUp, Paperclip, PlusCircle, X, Printer, Mail, Loader2, AlertTriangle, Bell, ImagePlus, Trash2, Pencil, Check, Circle } from 'lucide-react'
@@ -280,6 +281,8 @@ export default function InspectionForm() {
   })
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [saveState, setSaveState] = useState('idle')
+  // Autosave keeps the server current; a pending or failed save is unsaved work.
+  useUnsavedWork(saveState === 'saving' || saveState === 'error')
   // Photo uploads still in flight, by attachment point ("${sectionKey}_${itemId}"
   // → count). Completing the inspection waits until this is empty.
   const [uploadingCounts, setUploadingCounts] = useState(() => new Map())
