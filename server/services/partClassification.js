@@ -639,9 +639,18 @@ function classifyProductType(raw, templates = []) {
   if (r.candidates.length === 0) {
     return out('unmatched', { reason: `${r.message} Choose a form for this part, or inspect it as Miscellaneous.` });
   }
+  const named = joinLabels(r.mentions.map(m => m.label));
+  const noForm = r.mentions.filter(m => m.kind === 'unsupported').map(m => m.label);
+  const withForm = r.mentions.filter(m => m.kind !== 'unsupported').map(m => m.label);
+  const why = {
+    unsupported_component: `“${text}” names ${joinLabels(noForm)}, which ${noForm.length > 1 ? 'have' : 'has'} no dedicated inspection form${withForm.length ? `, and ${joinLabels(withForm)}` : ''}.`,
+    generic_term: `“${text}” on its own does not identify one form.`,
+    multiple_types: `“${text}” names more than one component (${named}).`,
+    multiple_forms: `More than one active form exists for “${text}”.`,
+  }[r.reason] || `“${text}” does not identify one form. ${r.message}`;
   return out('ambiguous', {
     candidates: r.candidates.map(c => ({ form_no: c.form_no, label: c.label })),
-    reason: `“${text}” does not identify one form. ${r.message} Possible forms: ${r.candidates.map(c => `${c.form_no} ${c.label}`).join(', ')}.`,
+    reason: `${why} Possible forms: ${r.candidates.map(c => `${c.form_no} ${c.label}`).join(', ')}.`,
   });
 }
 

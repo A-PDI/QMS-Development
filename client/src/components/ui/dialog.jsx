@@ -13,7 +13,7 @@ export function Dialog({ open, onClose, title, children, className }) {
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
       <div className="fixed inset-0 bg-black/40" onClick={onClose} />
-      <div className={cn('relative bg-white rounded-t-2xl sm:rounded-lg border border-pdi-steel shadow-xl w-full max-w-lg sm:mx-4 max-h-[95vh] sm:max-h-[90vh] overflow-y-auto', className)}>
+      <div role="dialog" aria-modal="true" aria-label={title || undefined} className={cn('relative bg-white rounded-t-2xl sm:rounded-lg border border-pdi-steel shadow-xl w-full max-w-lg sm:mx-4 max-h-[95vh] sm:max-h-[90vh] overflow-y-auto', className)}>
         {title && (
           <div className="flex items-center justify-between px-4 sm:px-6 py-3 sm:py-4 border-b border-pdi-steel sticky top-0 bg-white z-10">
             <h2 className="text-base sm:text-lg font-semibold text-pdi-navy">{title}</h2>

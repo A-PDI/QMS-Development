@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Settings, FileText, Package, Database, Plus, Edit2, Trash2, Search, Save, X, ChevronDown, ChevronUp, Users, FileImage, Download, AlertTriangle, Loader2, ClipboardCheck, UserCheck, Mail, Upload, FileSpreadsheet, DownloadCloud, RotateCcw } from 'lucide-react'
+import { Settings, FileText, Package, Database, Plus, Edit2, Trash2, Search, Save, X, ChevronDown, ChevronUp, Users, FileImage, Download, AlertTriangle, Loader2, ClipboardCheck, UserCheck, Mail, Upload, FileSpreadsheet, DownloadCloud, RotateCcw, Tag } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import api from '../lib/api'
 import { useInspections, useDeleteInspection, useCreateInspection, useAssignInspection, useReopenInspection } from '../hooks/useInspections'
@@ -16,12 +16,16 @@ import StatusBadge from '../components/StatusBadge'
 import PartNumberCombobox from '../components/PartNumberCombobox'
 import DimensionalSpecEditor from '../components/admin/DimensionalSpecEditor'
 import PartFamilyDialog from '../components/admin/PartFamilyDialog'
+import PartTypesTab from '../components/admin/PartTypesTab'
+import ImportSummary, { summariseImport } from '../components/admin/ImportSummary'
+import SpecRevisionReview from '../components/admin/SpecRevisionReview'
 import { listDimensionalPoints, SPEC_ERROR_MESSAGES } from '../lib/dimensional'
 import { toEditorEntry, buildSpecPayload, countSpecified, entryErrors } from '../lib/specEditor'
 
 const TABS = [
   { id: 'forms',    label: 'Inspection Forms', shortLabel: 'Forms',    icon: FileText },
   { id: 'parts',    label: 'Part Numbers',       shortLabel: 'Parts',   icon: Package },
+  { id: 'types',    label: 'Part Types',         shortLabel: 'Types',   icon: Tag },
   { id: 'specs',    label: 'Part Specifications', shortLabel: 'Specs',  icon: Database },
   { id: 'users',    label: 'User Management',    shortLabel: 'Users',   icon: Users },
   { id: 'drawings', label: 'Engineering Drawings', shortLabel: 'Drawings', icon: FileImage },
@@ -466,7 +470,12 @@ function InspectionFormsTab({ showToast }) {
 function productTypeLabel(template) {
   if (!template) return '—'
   const compLabel = COMPONENT_TYPE_LABELS[template.component_type] || template.component_type || ''
-  return compLabel ? `${compLabel} (${template.form_no})` : template.form_no
+  // A row on a retired revision of its form (the part's specs stay with that revision).
+  const retired = template.active === 0 || template.active === false
+  const form = retired
+    ? `${template.form_no}${template.revision ? ` Rev ${template.revision}` : ''} — retired revision`
+    : template.form_no
+  return compLabel ? `${compLabel} (${form})` : form
 }
 
 const BLANK_PART = { part_number: '', description: '', template_id: '', product_family: '' }
@@ -474,7 +483,12 @@ const BLANK_PART = { part_number: '', description: '', template_id: '', product_
 function PartNumbersTab({ showToast }) {
   const { data: templatesData } = useTemplates()
   const templates = templatesData || []
-  const templateById = Object.fromEntries(templates.map(t => [t.id, t]))
+  // Every revision, active or not, so rows on a retired revision are named.
+  const { data: allTemplates = [] } = useQuery({
+    queryKey: ['admin-templates'],
+    queryFn: async () => { const { data } = await api.get('/admin/templates'); return data.templates },
+  })
+  const templateById = Object.fromEntries([...allTemplates, ...templates].map(t => [t.id, t]))
 
   const { data: specs = [], isLoading } = useAllPartSpecs()
   const createSpec = useCreatePartSpec()
@@ -492,13 +506,7 @@ function PartNumbersTab({ showToast }) {
   const [confirmSeed, setConfirmSeed] = useState(false)
   const fileInputRef = useRef(null)
 
-  function summarise(r) {
-    const parts = []
-    if (r.created) parts.push(`${r.created} added`)
-    if (r.updated) parts.push(`${r.updated} updated`)
-    if (r.skipped) parts.push(`${r.skipped} skipped`)
-    return parts.length ? parts.join(', ') : 'No rows processed'
-  }
+  const summarise = summariseImport
 
   async function handleFilePicked(e) {
     const file = e.target.files?.[0]
@@ -508,7 +516,7 @@ function PartNumbersTab({ showToast }) {
     try {
       const r = await importSpecs.mutateAsync(file)
       setImportResult(r)
-      showToast(`Import complete — ${summarise(r)}`, r.skipped ? 'info' : 'success')
+      showToast(`Import complete — ${summarise(r)}`, r.skipped || r.counts?.warnings ? 'info' : 'success')
     } catch (err) {
       showToast(err?.response?.data?.error || 'Import failed', 'error')
     }
@@ -623,7 +631,7 @@ function PartNumbersTab({ showToast }) {
         <div className="flex items-center gap-1.5 text-xs text-gray-600 flex-1 min-w-0">
           <FileSpreadsheet size={15} className="text-pdi-navy/60 flex-shrink-0" />
           <span className="truncate">
-            Bulk import from Excel/CSV with columns <b>Part Number</b>, <b>Description</b>, <b>Product Type</b> (optional <b>Product Family</b>).
+            Bulk import from Excel/CSV with columns <b>Part Number</b>, <b>Description</b>, <b>Product Type</b> (form number or form name; optional <b>Product Family</b>).
           </span>
         </div>
         <input
@@ -666,19 +674,7 @@ function PartNumbersTab({ showToast }) {
         </div>
       )}
 
-      {importResult && (
-        <div className="bg-white border border-gray-200 rounded-lg px-3 py-2.5 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="font-medium text-gray-700">Last import: {summarise(importResult)}</span>
-            <button onClick={() => setImportResult(null)} className="text-gray-400 hover:text-gray-600"><X size={14} /></button>
-          </div>
-          {Array.isArray(importResult.errors) && importResult.errors.length > 0 && (
-            <ul className="mt-1.5 space-y-0.5 text-amber-700 max-h-32 overflow-y-auto">
-              {importResult.errors.map((e, i) => <li key={i}>• {e}</li>)}
-            </ul>
-          )}
-        </div>
-      )}
+      <ImportSummary result={importResult} onClose={() => setImportResult(null)} />
 
       {templates.length === 0 && (
         <p className="text-xs text-amber-600">No inspection forms exist yet — create a form first so parts can be assigned a product type.</p>
@@ -1058,6 +1054,7 @@ function PartSpecsTab({ showToast }) {
 
   return (
     <div className="space-y-3 sm:space-y-4">
+      <SpecRevisionReview showToast={showToast} />
       {familyPrompt && (
         <PartFamilyDialog
           source={familyPrompt.source}
@@ -1995,6 +1992,7 @@ export default function Admin() {
   const tabContent = {
     forms:    <InspectionFormsTab showToast={showToast} />,
     parts:    <PartNumbersTab showToast={showToast} />,
+    types:    <PartTypesTab showToast={showToast} />,
     specs:    <PartSpecsTab showToast={showToast} />,
     users:    <UsersTab showToast={showToast} />,
     drawings: <DrawingsTab showToast={showToast} />,
