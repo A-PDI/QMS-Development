@@ -73,6 +73,28 @@ inspection_notes
   body TEXT NOT NULL
   created_at TEXT
 
+part_classifications   (the inspection type a person confirmed for a part number)
+  id TEXT PRIMARY KEY
+  part_number TEXT NOT NULL            (as entered)
+  part_number_key TEXT NOT NULL UNIQUE (trimmed, upper case — one row per part number)
+  form_no TEXT NOT NULL                (form number, resolved to its active revision when used)
+  component_type TEXT
+  description TEXT                     (the description when it was confirmed)
+  source TEXT NOT NULL DEFAULT 'user_confirmed' (user_confirmed | admin_correction)
+  confirmed_by TEXT, confirmed_by_name TEXT, confirmed_at TEXT NOT NULL
+  updated_by TEXT, updated_by_name TEXT, updated_at TEXT NOT NULL
+
+part_classification_history   (append-only)
+  id TEXT PRIMARY KEY
+  classification_id TEXT
+  part_number TEXT NOT NULL
+  part_number_key TEXT NOT NULL
+  action TEXT NOT NULL (confirmed | corrected | removed)
+  old_form_no TEXT, new_form_no TEXT
+  description TEXT, reason TEXT
+  actor_id TEXT, actor_name TEXT
+  created_at TEXT NOT NULL
+
 
 API ROUTES
 ==========
@@ -140,6 +162,87 @@ POST /api/inspections/:id/reopen        (admin / qc_manager only)
 
 GET /api/inspections/:id/pdf
   Response: Binary PDF file (Content-Type: application/pdf)
+
+PART CLASSIFICATIONS (which inspection form a part number needs)
+----------------------------------------------------------------
+GET /api/part-classifications/resolve?part_number=&description=
+  Which form to load. A confirmed classification is used as it is; otherwise
+  the description (or, when none is given, the catalogue description) and the
+  part's catalogue rows are evaluated together.
+  Response: {
+    status: 'confirmed' | 'matched' | 'prompt',
+    reason: 'confirmed' | 'catalogue' | 'catalogue_and_description' | 'description'
+          | 'catalogue_conflict' | 'catalogue_multiple' | 'multiple_types' | 'multiple_forms'
+          | 'generic_term' | 'unsupported_component' | 'no_match' | 'saved_form_inactive',
+    source: 'confirmed' | 'catalogue' | 'catalogue_and_description' | 'description' | null,
+    template: { id, form_no, title, label, component_type, revision } | null,   (set unless status = 'prompt')
+    candidates: [{ template_id, form_no, title, label, component_type, revision,
+                   sources: ['catalogue' | 'description' | 'related'], matched_words: [] }],
+    suggest_misc: boolean,            (an unsupported component was recognised)
+    mentions: [{ label, kind: 'form' | 'generic' | 'unsupported', words: [] }],
+    message: string,                  (why the user is being asked)
+    catalogue: [{ form_no, label, active, description }],
+    classification: { id, part_number, form_no, form_label, form_active, template, ... } | null,
+    misc_template_id, can_confirm: boolean, can_correct: boolean
+  }
+
+POST /api/part-classifications          (any user allowed to start inspections)
+  Saves a confirmed type. Never replaces one: a part number that already has a
+  confirmed type returns 409 { code: 'ALREADY_CLASSIFIED', classification }.
+  Request:  { part_number, form_no, description? }   (form_no must be an active form; PDI-IQI-MISC allowed)
+  Response: 201 { classification }
+
+GET /api/part-classifications?search=&limit=          (admin / qc_manager)
+  Response: { classifications: [...], total }
+
+PATCH /api/part-classifications/:id                   (admin / qc_manager)
+  Request:  { form_no, reason }   (reason required)
+  Response: { classification, changed: boolean }
+
+DELETE /api/part-classifications/:id                  (admin / qc_manager)
+  The part number goes back to being matched from its description and catalogue.
+  Request:  { reason }   (required)
+  Response: { ok: true }
+
+GET /api/part-classifications/history?part_number=    (admin / qc_manager)
+  Response: { history: [{ action, old_form_no, new_form_no, description, reason, actor_name, created_at }] }
+
+PART SPECS — IMPORT AND FORM REVISIONS
+--------------------------------------
+POST /api/part-specs/import                           (admin / qc_manager, multipart "file": .xlsx or .csv)
+  Columns: Part Number, Description, Product Type (optional Product Family).
+  Product Type is matched against ACTIVE forms only: exact form number, then
+  exact form name, then abbreviations/synonyms as whole words. Ambiguous and
+  unmatched rows are not imported. Confirmed classifications are never changed.
+  Response: { imported, created, updated,
+              ambiguous: [{ row, part_number, product_type, reason, candidates: [{ form_no, label }] }],
+              unmatched: [{ row, part_number, product_type, reason }],
+              rejected:  [{ row, part_number, product_type, reason }],
+              warnings:  [{ row, part_number, product_type, reason }],
+              counts: { ambiguous, unmatched, rejected, warnings },
+              skipped, errors: [string] }          (skipped/errors: the earlier response shape)
+
+GET /api/part-specs/lookup?q=&template_id=&limit=
+  Each result also carries template_active and active_template_id (the active
+  revision of the row's form, or null when the form is retired).
+
+GET /api/part-specs/revision-review?template_id=      (admin / qc_manager)
+  Part numbers whose specs were saved on an earlier revision of an active form.
+  Changes nothing.
+  Response: { forms: [{ template_id, form_no, revision, earlier: [{ id, revision }],
+              parts: [{ part_number, status: 'ready' | 'needs_review' | 'up_to_date',
+                        apply: [], review: [], resolved: [], kept: [], unchanged: [], removed: [] }] }] }
+
+POST /api/part-specs/revision-carry-forward           (admin / qc_manager)
+  Copies compatible specs (same point, label, location and form requirement)
+  onto the current revision. Never replaces a spec the revision already has,
+  never writes a point under review, never changes the earlier revision.
+  Request:  { template_id, part_numbers?: [] }
+  Response: { template_id, results: [{ part_number, applied, created, review }] }
+
+POST /api/admin/templates/:id/version                 (admin / qc_manager)
+  Also brings compatible part specs forward to the new revision.
+  Response: { template, spec_carry_forward: { parts_updated, points_copied, points_to_review, results } }
 
 ATTACHMENTS
 -----------

@@ -633,6 +633,21 @@ function applyMigrations(db) {
     }
     db.exec('PRAGMA optimize');
   });
+
+  // ── Migration: confirmed part number classifications ────────────────────
+  // The tables are created by sqlite.js during schema startup. They start
+  // empty on purpose: no existing catalogue row or past inspection is copied
+  // in, because none of them was a confirmation of the part's inspection type.
+  // This records the rollout and checks the tables are in place.
+  once('part_classifications_v1', () => {
+    const tables = new Set(db.all(
+      "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('part_classifications', 'part_classification_history')",
+      []
+    ).map((row) => row.name));
+    if (!tables.has('part_classifications') || !tables.has('part_classification_history')) {
+      throw new Error('part classification tables were not created');
+    }
+  });
 }
 
 module.exports = { applyMigrations };

@@ -6,6 +6,8 @@ const bcrypt = require('bcryptjs');
 const ExcelJS = require('exceljs');
 const db = require('../db/adapter');
 const { AppError } = require('../middleware/error');
+const { loadRules } = require('../services/dimensionalEvaluation');
+const { carryForward } = require('../services/specRevisions');
 
 function requireAdmin(req, res, next) {
   if (!['admin', 'qc_manager'].includes(req.user?.role)) return next(new AppError('Unauthorized', 403));
@@ -191,7 +193,10 @@ router.patch('/templates/:id', requireAdmin, (req, res, next) => {
 });
 
 // POST /api/admin/templates/:id/version — create a new version of an existing template
-router.post('/templates/:id/version', requireAdmin, (req, res, next) => {
+// Part specs saved on earlier revisions are brought forward where the new
+// revision's points are unchanged (services/specRevisions.js); the response's
+// spec_carry_forward says what was copied and how many points need review.
+router.post('/templates/:id/version', requireAdmin, async (req, res, next) => {
   try {
     const parent = db.get('SELECT * FROM inspection_templates WHERE id = ?', [req.params.id]);
     if (!parent) return next(new AppError('Template not found', 404));
@@ -219,7 +224,24 @@ router.post('/templates/:id/version', requireAdmin, (req, res, next) => {
     const t = db.get('SELECT * FROM inspection_templates WHERE id = ?', [newId]);
     t.sections = JSON.parse(t.sections || '{}');
     t.header_schema = JSON.parse(t.header_schema || '[]');
-    res.status(201).json({ template: t });
+
+    // The new revision exists either way; a failure here only means the specs
+    // have to be brought forward from Admin → Part Specifications.
+    let specCarryForward;
+    try {
+      const outcome = carryForward(db, await loadRules(), newId);
+      const results = outcome?.results || [];
+      specCarryForward = {
+        parts_updated: results.filter(r => r.applied > 0).length,
+        points_copied: results.reduce((n, r) => n + r.applied, 0),
+        points_to_review: results.reduce((n, r) => n + r.review, 0),
+        results,
+      };
+    } catch (err) {
+      console.error('[Admin] Bringing part specs forward failed:', err.message);
+      specCarryForward = { error: 'Part specifications could not be brought forward automatically. Review them under Part Specifications.' };
+    }
+    res.status(201).json({ template: t, spec_carry_forward: specCarryForward });
   } catch (err) { next(err); }
 });
 

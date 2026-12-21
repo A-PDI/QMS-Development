@@ -526,6 +526,93 @@ dispositioned Accepted. Product families: an explicit `product_family`, else the
 description with its stage marker removed, within the same component type
 (`services/partFamilies.js`).
 
+**Form revisions.** A `part_specs` row belongs to one template revision. When a
+form is revised (a new template with the same `form_no`), a saved spec is
+brought forward to the new revision only when the new revision has the same
+point — same key, section type and measurement name — with the same location
+and the same requirement written on the form (`services/specRevisions.js`).
+Points whose definition or requirement changed are listed for review in Admin →
+Part Specifications, with the earlier value, until the new revision has its own
+spec; points the new revision no longer has are reported. Specs the new
+revision already has are never replaced, and the earlier revision's rows are
+never changed. `POST /api/admin/templates/:id/version` brings compatible specs
+forward automatically; for revisions that already exist an administrator does
+it from the review. Family copying only targets rows on active revisions.
+
+---
+
+### Table: `part_classifications`
+
+The inspection type a person confirmed for a part number. One row per part
+number, shared by every user.
+
+```sql
+CREATE TABLE part_classifications (
+  id                TEXT PRIMARY KEY,
+  part_number       TEXT NOT NULL,             -- as entered
+  part_number_key   TEXT NOT NULL UNIQUE,      -- trimmed, upper case
+  form_no           TEXT NOT NULL,             -- resolved to the active revision when used
+  component_type    TEXT,
+  description       TEXT,                      -- the description when confirmed
+  source            TEXT NOT NULL DEFAULT 'user_confirmed', -- user_confirmed | admin_correction
+  confirmed_by      TEXT, confirmed_by_name TEXT, confirmed_at TEXT NOT NULL,
+  updated_by        TEXT, updated_by_name   TEXT, updated_at   TEXT NOT NULL
+);
+```
+
+Rows are written only by people: a confirmation at New Inspection (`POST`, never
+replaces an existing row) or a correction/removal by an admin or QC manager
+(`PATCH`/`DELETE`, reason required). Imports, catalogue edits and form
+revisions never change them. The table started empty (migration
+`part_classifications_v1`): no earlier catalogue entry or inspection counts as a
+confirmation.
+
+### Table: `part_classification_history`
+
+Append-only record of every confirmation, correction and removal: part number,
+`action` (`confirmed` | `corrected` | `removed`), old and new form, the
+description, the reason, who and when.
+
+### Choosing the inspection form for a part number
+
+`GET /api/part-classifications/resolve` decides, in this order:
+
+1. A confirmed classification → its form's active revision, without reading the
+   description again. If the form has been retired, the user is asked; only an
+   admin or QC manager can replace the saved type, anyone else's choice is for
+   that inspection only.
+2. Otherwise the description and the part's catalogue rows are evaluated
+   together (`services/partClassification.js`):
+
+| Catalogue rows | Description | Result |
+|----------------|-------------|--------|
+| one form | names nothing | load the catalogue form |
+| one form | agrees with it | load it |
+| one form | names anything else (incl. a component with no form) | ask |
+| several different forms | — | ask |
+| none | one component type with one active form, nothing else | load it |
+| none | several types, a shared word ("Bearing"), a component with no form, or nothing recognised | ask |
+
+Reading a description: case, punctuation and spacing are normalised;
+abbreviations are expanded (INJ, CYL, CYL HD, BRG, CON ROD, T-STAT, WTR, …;
+HD on its own is not, as it also means heavy duty);
+words match whole words only, so RING never matches SPRING; and a word inside a
+longer recognised component name is part of that name (CAM BEARING is a cam
+bearing, not a camshaft). Common diesel engine components with no form —
+injector gaskets, O-rings, sleeves and nozzles, valve guides and seats, head
+gaskets, turbo gaskets, camshaft seals, piston cooling nozzles, … — are
+recognised so they never load the form of the part they belong to, and
+Miscellaneous is suggested. Terms are also derived from each active form's
+component type and title. No result depends on word order, word length, or
+the order forms are returned in.
+
+When asked, the user sees the part number, description, the suggested types
+(nothing preselected) and every other active form; the confirmed choice is saved
+for the part number. Classification runs when a part number is picked, entered
+in full (Enter, or leaving the field) or its description is edited; a response
+is only applied to the input it was requested for. Admin → Part Types lists,
+changes and removes saved types and shows their history.
+
 ---
 
 ## 5. API Endpoints
@@ -580,6 +667,20 @@ All endpoints except `/api/auth/*` and `/health` require a valid JWT in the `Aut
 | GET | `/api/part-specs/:id/family` | admin, qc_manager | Other part numbers in the part's product family |
 | POST | `/api/part-specs/:id/propagate/preview` | admin, qc_manager | What copying specs to `target_ids` would add, conflict with, or skip |
 | POST | `/api/part-specs/:id/propagate` | admin, qc_manager | Copy specs to `targets: [{ id, replace_conflicts }]` (family members only) |
+| POST | `/api/part-specs/import` | admin, qc_manager | Excel/CSV import. Product Type matched to active forms only; ambiguous, unmatched and rejected rows reported with reasons |
+| GET | `/api/part-specs/revision-review` | admin, qc_manager | Specs saved on earlier form revisions: what can be brought forward, what needs review. Query: `template_id` (optional) |
+| POST | `/api/part-specs/revision-carry-forward` | admin, qc_manager | Bring compatible specs forward. Body: `{ template_id, part_numbers? }` |
+
+### Part Classifications
+
+| Method | Endpoint | Auth | Description |
+|--------|----------|------|-------------|
+| GET | `/api/part-classifications/resolve` | JWT | Which form a part needs. Query: `part_number`, `description` |
+| POST | `/api/part-classifications` | users who can start inspections | Save a confirmed type `{ part_number, form_no, description }`; 409 if one exists |
+| GET | `/api/part-classifications` | admin, qc_manager | List saved types. Query: `search` |
+| PATCH | `/api/part-classifications/:id` | admin, qc_manager | Change a saved type `{ form_no, reason }` |
+| DELETE | `/api/part-classifications/:id` | admin, qc_manager | Remove a saved type `{ reason }` |
+| GET | `/api/part-classifications/history` | admin, qc_manager | Changes to a part number's saved type. Query: `part_number` |
 
 ### Non-Conformance Reports (NCRs)
 

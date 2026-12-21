@@ -10,6 +10,10 @@ const { loadRules, findPartSpec } = require('../services/dimensionalEvaluation')
 const {
   familyKey, findFamilyCandidates, variantsOf, planPropagation, applyPlan,
 } = require('../services/partFamilies');
+const {
+  classifyProductType, partNumberKey, activeTemplateForForm, formLabel,
+} = require('../services/partClassification');
+const { reviewTemplate, reviewAll, carryForward } = require('../services/specRevisions');
 
 const SPEC_ADMIN_ROLES = ['admin', 'qc_manager'];
 const PRODUCT_FAMILY_MAX = 120;
@@ -49,26 +53,6 @@ const xlsxUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1 },
 });
-
-// Resolve a free-text "product type" cell to a template id. Matches (case-
-// insensitively) against form_no, component_type, or title so the spreadsheet
-// can use whatever the admin is comfortable typing.
-function resolveTemplateId(raw, templates) {
-  if (!raw) return null;
-  const v = String(raw).trim().toLowerCase();
-  if (!v) return null;
-  for (const t of templates) {
-    if ((t.form_no || '').toLowerCase() === v) return t.id;
-    if ((t.component_type || '').toLowerCase() === v) return t.id;
-    if ((t.title || '').toLowerCase() === v) return t.id;
-  }
-  // Looser contains-match as a fallback (e.g. "Cylinder Head" vs full title).
-  for (const t of templates) {
-    const hay = `${t.form_no} ${t.component_type} ${t.title}`.toLowerCase();
-    if (hay.includes(v)) return t.id;
-  }
-  return null;
-}
 
 // Upsert a single catalogue row by (template_id, part_number). Returns
 // 'created' | 'updated'. Throws AppError on bad input.
@@ -113,7 +97,7 @@ router.get('/lookup', (req, res, next) => {
     const like = q ? `%${String(q).trim()}%` : null;
 
     let psSql = `SELECT ps.part_number, ps.description, ps.template_id,
-                        t.form_no, t.title AS template_title, t.component_type
+                        t.form_no, t.title AS template_title, t.component_type, t.active AS template_active
                  FROM part_specs ps
                  JOIN inspection_templates t ON t.id = ps.template_id
                  WHERE ps.part_number IS NOT NULL AND ps.part_number <> ''`;
@@ -122,6 +106,9 @@ router.get('/lookup', (req, res, next) => {
     if (like) { psSql += ' AND (ps.part_number LIKE ? OR ps.description LIKE ?)'; psParams.push(like, like); }
     psSql += ' ORDER BY ps.part_number ASC';
     const catalogue = db.all(psSql, psParams);
+    // A row may sit on a retired revision of its form; say which revision of
+    // that form is active now (null when the whole form is retired).
+    const templates = db.all('SELECT id, form_no, title, component_type, revision, active, version, created_at FROM inspection_templates', []);
 
     const results = catalogue.slice(0, limit).map(row => ({
       part_number: row.part_number,
@@ -130,6 +117,8 @@ router.get('/lookup', (req, res, next) => {
       form_no: row.form_no,
       template_title: row.template_title,
       component_type: row.component_type,
+      template_active: Number(row.template_active) === 1,
+      active_template_id: activeTemplateForForm(templates, row.form_no)?.id || null,
       source: 'catalogue',
     }));
 
@@ -237,16 +226,31 @@ router.patch('/:id', async (req, res, next) => {
 
 // POST /api/part-specs/import
 // Bulk import part numbers from an uploaded Excel/CSV file. Expected columns
-// (header row, case-insensitive): "Part Number", "Description", "Product Type".
-// Product Type is matched to an inspection template by form_no / component_type
-// / title. Rows are upserted by (template_id, part_number).
+// (header row, case-insensitive): "Part Number", "Description", "Product Type"
+// (optional "Product Family"). Rows are upserted by (template_id, part_number).
+//
+// Product Type is resolved against ACTIVE forms only
+// (services/partClassification.classifyProductType): exact form number, then
+// exact form name, then abbreviations and synonyms as whole words. A cell
+// that could be more than one form, or none, is reported with the reason and
+// the row is not imported — it is never guessed. Confirmed part
+// classifications are never changed by an import; a row whose form differs
+// from a part's confirmed type is imported into the catalogue and reported.
+//
+// Response: { imported, created, updated, ambiguous[], unmatched[], rejected[],
+//   warnings[], counts, skipped, errors[] } — skipped/errors keep the earlier
+//   shape (a count, and up to 50 one-line messages).
+const IMPORT_LIST_MAX = 500;
+
 router.post('/import', xlsxUpload.single('file'), async (req, res, next) => {
   try {
     if (!['admin', 'qc_manager'].includes(req.user?.role)) return next(new AppError('Unauthorized', 403));
     if (!req.file || !req.file.buffer) return next(new AppError('No file uploaded', 400));
 
-    const templates = db.all('SELECT id, form_no, title, component_type FROM inspection_templates');
-    if (templates.length === 0) return next(new AppError('No inspection forms exist yet — create one before importing parts', 400));
+    const templates = db.all('SELECT id, form_no, title, component_type, revision, active, version, created_at FROM inspection_templates');
+    if (!templates.some(t => Number(t.active) === 1)) {
+      return next(new AppError('No active inspection forms exist yet — create one before importing parts', 400));
+    }
 
     // Parse the workbook (xlsx or csv) from the in-memory buffer.
     const wb = new ExcelJS.Workbook();
@@ -289,35 +293,76 @@ router.post('/import', xlsxUpload.single('file'), async (req, res, next) => {
       return next(new AppError('Could not find a "Part Number" header column in the file', 400));
     }
 
-    const cell = (row, idx) => (idx ? (row.getCell(idx).value ?? '') : '');
-    const result = { created: 0, updated: 0, skipped: 0, errors: [] };
+    // The cell as displayed (rich text, formulas and hyperlinks included).
+    const cell = (row, idx) => (idx ? String(row.getCell(idx).text ?? '').trim() : '');
+    const confirmed = new Map(
+      db.all('SELECT part_number_key, form_no FROM part_classifications', []).map(r => [r.part_number_key, r.form_no])
+    );
+    const result = {
+      imported: 0, created: 0, updated: 0,
+      ambiguous: [], unmatched: [], rejected: [], warnings: [],
+      counts: { ambiguous: 0, unmatched: 0, rejected: 0, warnings: 0 },
+      skipped: 0, errors: [],
+    };
+    const report = (list, entry, legacy) => {
+      result.counts[list]++;
+      if (result[list].length < IMPORT_LIST_MAX) result[list].push(entry);
+      if (legacy) { result.skipped++; result.errors.push(legacy); }
+    };
+    const formInFile = new Map(); // part number key → { form_no, row } seen earlier in this file
 
     ws.eachRow((row, rowNum) => {
       if (rowNum <= headerRowNum) return;
-      const partNumber = String(cell(row, colMap.part_number) || '').trim();
-      const description = String(cell(row, colMap.description) || '').trim();
-      const productTypeRaw = String(cell(row, colMap.product_type) || '').trim();
+      const partNumber = cell(row, colMap.part_number);
+      const description = cell(row, colMap.description);
+      const productType = cell(row, colMap.product_type);
       // Only a file with a Product Family column sets the family; without one,
       // re-importing leaves families that were set in the app alone.
-      const productFamily = colMap.product_family ? String(cell(row, colMap.product_family) || '').trim() : undefined;
-      if (!partNumber) return; // silently ignore blank rows
+      const productFamily = colMap.product_family ? cell(row, colMap.product_family) : undefined;
+      if (!partNumber) {
+        if (description || productType || productFamily) {
+          report('rejected', { row: rowNum, part_number: '', product_type: productType, reason: 'Part Number is blank.' },
+            `Row ${rowNum}: Part Number is blank`);
+        }
+        return; // a wholly blank row is ignored
+      }
 
-      const templateId = resolveTemplateId(productTypeRaw, templates);
-      if (!templateId) {
-        result.skipped++;
-        result.errors.push(`Row ${rowNum}: unknown product type "${productTypeRaw || '(blank)'}" for part ${partNumber}`);
+      const r = classifyProductType(productType, templates);
+      if (r.status !== 'matched') {
+        const list = r.status === 'ambiguous' ? 'ambiguous' : 'unmatched';
+        report(list, { row: rowNum, part_number: partNumber, product_type: productType, reason: r.reason, candidates: r.candidates },
+          `Row ${rowNum}: ${r.reason} (part ${partNumber})`);
         return;
       }
       try {
-        const outcome = upsertPartSpec(templateId, partNumber, description, productFamily);
+        const outcome = upsertPartSpec(r.template.id, partNumber, description, productFamily);
         result[outcome]++;
+        result.imported++;
       } catch (e) {
-        result.skipped++;
-        result.errors.push(`Row ${rowNum}: ${e.message || 'failed'}`);
+        report('rejected', { row: rowNum, part_number: partNumber, product_type: productType, reason: e.message || 'Could not be saved.' },
+          `Row ${rowNum}: ${e.message || 'failed'}`);
+        return;
       }
+      const key = partNumberKey(partNumber);
+      const savedForm = confirmed.get(key);
+      if (savedForm && savedForm !== r.template.form_no) {
+        const saved = activeTemplateForForm(templates, savedForm);
+        report('warnings', {
+          row: rowNum, part_number: partNumber, product_type: productType,
+          reason: `Imported under ${r.template.form_no} (${r.template.label}), but this part number's confirmed inspection type is ${savedForm}${saved ? ` (${formLabel(saved)})` : ''}. The confirmed type is kept and is still used for new inspections.`,
+        });
+      }
+      const earlier = formInFile.get(key);
+      if (earlier && earlier.form_no !== r.template.form_no) {
+        report('warnings', {
+          row: rowNum, part_number: partNumber, product_type: productType,
+          reason: `Row ${earlier.row} lists this part number under ${earlier.form_no}; this row lists it under ${r.template.form_no}. Until its type is confirmed, the user will be asked which form to use.`,
+        });
+      }
+      if (!earlier) formInFile.set(key, { form_no: r.template.form_no, row: rowNum });
     });
 
-    // Cap the error list so the response stays small.
+    // Cap the one-line error list so the response stays small.
     if (result.errors.length > 50) {
       const extra = result.errors.length - 50;
       result.errors = result.errors.slice(0, 50);
@@ -378,13 +423,17 @@ function loadPartWithForm(id) {
   return { ...row, spec_data: parseJson(row.spec_data, {}), template_sections: parseJson(row.template_sections, {}) };
 }
 
-/** The other part numbers in a part's family (same component type). */
+/**
+ * The other part numbers in a part's family (same component type). Rows on a
+ * retired form revision are left out: specs recorded for a retired revision
+ * are kept as they were, for the inspections made on it.
+ */
 function familyCandidates(source) {
   const parts = db.all(
     `SELECT ps.id, ps.part_number, ps.description, ps.product_family, ps.template_id, ps.spec_data,
             t.component_type, t.form_no, t.title AS template_title
      FROM part_specs ps JOIN inspection_templates t ON t.id = ps.template_id
-     WHERE LOWER(TRIM(t.component_type)) = LOWER(TRIM(?))`,
+     WHERE LOWER(TRIM(t.component_type)) = LOWER(TRIM(?)) AND t.active = 1`,
     [source.component_type || '']
   );
   return findFamilyCandidates(source, parts).map(p => ({ ...p, spec_data: parseJson(p.spec_data, {}) }));
@@ -525,6 +574,47 @@ router.post('/:id/propagate', async (req, res, next) => {
       };
     }));
     res.json({ source_id: source.id, results });
+  } catch (err) { next(err); }
+});
+
+// ── Form revisions: bringing specs forward ──────────────────────────────────
+
+// GET /api/part-specs/revision-review?template_id=
+// Part numbers whose specs were saved on an earlier revision of a form, and
+// for each: the points that can be brought forward unchanged, the points
+// that need review because the form changed, and the points the current
+// revision no longer has. Without template_id, every active form is checked.
+// Changes nothing.
+router.get('/revision-review', async (req, res, next) => {
+  try {
+    if (!SPEC_ADMIN_ROLES.includes(req.user?.role)) return next(new AppError('Unauthorized', 403));
+    const rules = await loadRules();
+    if (req.query.template_id) {
+      const one = reviewTemplate(db, rules, String(req.query.template_id));
+      if (!one) return next(new AppError('Active inspection form not found', 404, 'NOT_FOUND'));
+      return res.json({ forms: one.parts.length ? [one] : [] });
+    }
+    res.json({ forms: reviewAll(db, rules) });
+  } catch (err) { next(err); }
+});
+
+// POST /api/part-specs/revision-carry-forward   { template_id, part_numbers?: [] }
+// Copy the compatible specs onto the current revision (recomputed here, not
+// taken from the client). Never replaces a spec the revision already has and
+// never writes a point under review.
+router.post('/revision-carry-forward', async (req, res, next) => {
+  try {
+    if (!SPEC_ADMIN_ROLES.includes(req.user?.role)) return next(new AppError('Unauthorized', 403));
+    const templateId = String(req.body?.template_id || '');
+    if (!templateId) return next(new AppError('template_id is required', 400, 'VALIDATION_ERROR'));
+    const partNumbers = req.body?.part_numbers;
+    if (partNumbers !== undefined && !Array.isArray(partNumbers)) {
+      return next(new AppError('part_numbers must be a list', 400, 'VALIDATION_ERROR'));
+    }
+    const rules = await loadRules();
+    const result = carryForward(db, rules, templateId, { partNumbers: partNumbers || null });
+    if (!result) return next(new AppError('Active inspection form not found', 404, 'NOT_FOUND'));
+    res.json(result);
   } catch (err) { next(err); }
 });
 
