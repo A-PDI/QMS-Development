@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Search, Check, Loader2 } from 'lucide-react'
 import { usePartNumberLookup } from '../hooks/usePartSpecs'
 
@@ -14,6 +14,12 @@ import { usePartNumberLookup } from '../hooks/usePartSpecs'
  *  - value:        current part number string (controlled)
  *  - onChange:     (string) => void           — fired on every keystroke
  *  - onSelect:     (record) => void           — fired when a suggestion is chosen
+ *  - onCommit:     optional (string) => void  — fired when a typed value is
+ *                  finished: Enter with no suggestion highlighted, or leaving
+ *                  the field. Not fired while typing, nor when a suggestion
+ *                  is chosen (onSelect covers that).
+ *  - uniqueParts:  list each part number once, even when the catalogue has it
+ *                  under several forms (their form numbers are listed together)
  *  - templateId:   optional template filter for suggestions
  *  - emptyText:    (query) => string shown when nothing matches; return null
  *                  to show no dropdown at all (the parent explains instead)
@@ -23,6 +29,8 @@ export default function PartNumberCombobox({
   value = '',
   onChange,
   onSelect,
+  onCommit,
+  uniqueParts = false,
   templateId,
   required = false,
   id,
@@ -42,10 +50,22 @@ export default function PartNumberCombobox({
     return () => clearTimeout(t)
   }, [value])
 
-  const { data: results = [], isFetching } = usePartNumberLookup(debounced, {
+  const { data: rawResults = [], isFetching } = usePartNumberLookup(debounced, {
     templateId,
     enabled: open,
   })
+  const results = useMemo(() => {
+    if (!uniqueParts) return rawResults
+    const byPart = new Map()
+    for (const rec of rawResults) {
+      const key = String(rec.part_number || '').trim().toUpperCase()
+      const prev = byPart.get(key)
+      if (!prev) { byPart.set(key, { ...rec, form_nos: [rec.form_no].filter(Boolean) }); continue }
+      if (rec.form_no && !prev.form_nos.includes(rec.form_no)) prev.form_nos.push(rec.form_no)
+      if (!prev.description && rec.description) prev.description = rec.description
+    }
+    return [...byPart.values()].map(r => ({ ...r, form_no: r.form_nos.join(', ') }))
+  }, [rawResults, uniqueParts])
 
   // Close on outside click.
   useEffect(() => {
@@ -68,6 +88,17 @@ export default function PartNumberCombobox({
   function handleKeyDown(e) {
     if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       setOpen(true)
+      return
+    }
+    // Enter on a typed value (no suggestion highlighted) finishes the entry
+    // instead of submitting the surrounding form.
+    if (e.key === 'Enter' && onCommit && !(open && highlight >= 0 && results[highlight])) {
+      if (value.trim()) {
+        e.preventDefault()
+        setOpen(false)
+        setHighlight(-1)
+        onCommit(value)
+      }
       return
     }
     if (!open) return
@@ -105,7 +136,10 @@ export default function PartNumberCombobox({
           placeholder={placeholder}
           onChange={e => { onChange?.(e.target.value); setOpen(true); setHighlight(-1) }}
           onFocus={() => setOpen(true)}
-          onBlur={() => { blurTimer.current = setTimeout(() => setOpen(false), 120) }}
+          onBlur={() => {
+            blurTimer.current = setTimeout(() => setOpen(false), 120)
+            if (onCommit && value.trim()) onCommit(value)
+          }}
           onKeyDown={handleKeyDown}
           className={
             inputClassName ||
@@ -129,7 +163,7 @@ export default function PartNumberCombobox({
           ) : (
             results.map((rec, idx) => (
               <li
-                key={`${rec.part_number}-${rec.template_id}`}
+                key={uniqueParts ? rec.part_number : `${rec.part_number}-${rec.template_id}`}
                 role="option"
                 aria-selected={idx === highlight}
                 onMouseDown={e => { e.preventDefault(); choose(rec) }}
