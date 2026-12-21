@@ -1,4 +1,5 @@
 import { beginOperation, leavingForUpdate } from '../lib/updateWork'
+import { useUnsavedWork } from '../hooks/useUnsavedWork'
 import { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, X, Save, Search, Link, Plus, Loader2 } from 'lucide-react'
@@ -159,6 +160,8 @@ export default function NCREditor() {
     setDirty(false)
     if (ncr.inspection_id) setLinkedInspId(ncr.inspection_id)
   }, [ncr, isNew])
+
+  useUnsavedWork(dirty)
 
   // Warn before closing the tab with unsaved changes.
   useEffect(() => {

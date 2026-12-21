@@ -5,9 +5,12 @@ import { InteractionStatus } from '@azure/msal-browser'
 import { isEntraConfigured, loginRequest } from '../lib/msalConfig'
 import { setAuth, getToken } from '../lib/auth'
 import { useToast } from '../hooks/useToast'
-import { check, mountLogin } from '../lib/updates'
-import { resetLoginWork } from '../lib/updateWork'
+import { check, mountLogin, running } from '../lib/updates'
+import { beginAuth, resetLoginWork, takeLoginDraft } from '../lib/updateWork'
 import api from '../lib/api'
+
+// Set when the sign-in screen updated itself as the user pressed Sign In.
+const restoredEmail = takeLoginDraft()
 
 // ── Microsoft Entra sign-in ───────────────────────────────────────────────────
 // This component is only ever rendered when isEntraConfigured === true, which
@@ -30,8 +33,9 @@ function EntraLogin() {
     ) {
       setExchanging(true)
       setError(null)
-      check(true).then(allowed => {
+      check({ beforeLogin: true }).then(allowed => {
         if (!allowed) return
+        const done = beginAuth()
         return instance.acquireTokenSilent({ ...loginRequest, account: accounts[0] })
           .then(response => api.post('/auth/entra', { idToken: response.idToken }))
           .then(({ data }) => {
@@ -46,6 +50,7 @@ function EntraLogin() {
             // Clear the MSAL session so the user can try again cleanly
             instance.logoutRedirect({ onRedirectNavigate: () => false })
           })
+          .finally(done)
       }).finally(() => setExchanging(false))
     }
   }, [accounts, inProgress, instance, navigate, exchanging])
@@ -72,7 +77,7 @@ function EntraLogin() {
   return (
     <LoginShell error={error}>
       <button
-        onClick={async () => { setError(null); if (await check(true)) instance.loginRedirect(loginRequest) }}
+        onClick={async () => { setError(null); if (await check({ beforeLogin: true })) instance.loginRedirect(loginRequest) }}
         className="w-full flex items-center justify-center gap-3 py-3 px-4 rounded-lg text-white text-sm font-semibold transition-opacity hover:opacity-90 min-h-[44px]"
         style={{ backgroundColor: '#0078D4' }}
       >
@@ -96,14 +101,17 @@ function EntraLogin() {
 function LocalLogin() {
   const navigate = useNavigate()
   const { showToast } = useToast()
-  const [form, setForm] = useState({ email: '', password: '' })
+  const [form, setForm] = useState({ email: restoredEmail, password: '' })
   const [loading, setLoading] = useState(false)
 
   async function handleSubmit(e) {
     e.preventDefault()
     setLoading(true)
+    let done = () => {}
     try {
-      if (!await check(true)) return
+      // Update first if a new version is out; the email is kept across it.
+      if (!await check({ beforeLogin: true })) return
+      done = beginAuth()
       const { data } = await api.post('/auth/login', form)
       resetLoginWork()
       setAuth(data.token, data.user)
@@ -111,12 +119,13 @@ function LocalLogin() {
     } catch (err) {
       showToast(err?.response?.data?.error || err.message || 'Login failed', 'error')
     } finally {
+      done()
       setLoading(false)
     }
   }
 
   return (
-    <LoginShell>
+    <LoginShell notice={restoredEmail && `The application was updated to v${running.version}. Please enter your password to continue.`}>
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
@@ -156,7 +165,7 @@ function LocalLogin() {
 }
 
 // ── Shared login card shell ───────────────────────────────────────────────────
-function LoginShell({ children, error }) {
+function LoginShell({ children, error, notice }) {
   return (
     <div data-login="" className="min-h-screen bg-pdi-navy flex items-center justify-center p-4">
       <div className="bg-white rounded-xl shadow-xl w-full max-w-sm p-6 sm:p-8">
@@ -164,6 +173,11 @@ function LoginShell({ children, error }) {
           <div className="text-3xl font-bold text-pdi-navy">PDI</div>
           <div className="text-gray-500 text-sm mt-1">Inspection Management System</div>
         </div>
+        {notice && !error && (
+          <div role="status" className="mb-4 p-3 bg-pdi-frost border border-pdi-steel rounded-lg text-sm text-pdi-navy">
+            {notice}
+          </div>
+        )}
         {error && (
           <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
             {error}

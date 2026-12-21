@@ -334,7 +334,15 @@ Use the existing client build and restart Express with the complete matching
 `client/dist` directory. Stage files away from the live server to avoid removing
 assets during a build. Keep the previous artifact for rollback. Restore that
 artifact and restart to get its original version. Rebuilding the same commit
-makes a new build with a new UUID and UTC timestamp.
+makes a new build with a new build ID and UTC timestamp.
+
+Each Vite build writes `client/dist/version.json` (`version`, `buildId`,
+`buildDate`, `commit`) before compiling and embeds the same values in the
+bundle. `commit` comes from Render's `RENDER_GIT_COMMIT`, CI's `GITHUB_SHA` or
+the local checkout. `npm run build` then runs `postbuild`, which fails the build
+if `index.html`, `version.json` and the assets don't belong together. Render
+builds from a shallow clone without the persistent disk, so the release number
+itself is assigned by Express at first start (below).
 
 - Render Blueprint sets `QMS_RELEASE_FILE=/var/pdi-data/releases.json` on the
   persistent disk. Apply this setting once to an existing manually managed
@@ -343,7 +351,10 @@ makes a new build with a new UUID and UTC timestamp.
 - Windows/PM2 production defaults to `server/data/releases.json`. Set
   `QMS_RELEASE_FILE` to an absolute persistent path if replacing that folder.
   Keep the file writable, back it up alongside the database, and keep one
-  writer per ledger. There is no database migration.
+  writer per ledger. There is no database migration. If the file is damaged or
+  unwritable, the server logs `[Release] Could not assign a release number`
+  and still starts, showing the base version; updates are still detected,
+  because browsers compare build IDs rather than version numbers.
 - A first production start assigns the next patch in the major/minor line in
   `client/package.json` (1.0.0 starts at 1.0.1). Change that base with
   `npm version 1.1.0 --no-git-tag-version` in client for a new line. Commit the
@@ -357,11 +368,20 @@ makes a new build with a new UUID and UTC timestamp.
   initialized from production if switching from startup allocation. Independent
   rebuilds with separate ledgers cannot coordinate numbers.
 
-Express serves the assigned version in HTML and `/version.json` from one
-startup snapshot. Preserve its cache headers through IIS, proxies and CDNs.
-Verify a direct GET of `/ncrs/new` and `/login` returns revalidating HTML,
-`/version.json` is no-store, and a listed hashed JS/CSS asset is immutable.
+Express serves the assigned version in HTML and in `GET /api/version` (public,
+no database) from one startup snapshot. `/version.json` answers the same for
+tabs running older builds. Preserve the cache headers through IIS, proxies and
+CDNs. Verify a direct GET of `/ncrs/new` and `/login` returns
+`Cache-Control: no-cache, must-revalidate`, `/api/version` returns
+`no-store, no-cache, must-revalidate, max-age=0` with `Pragma: no-cache` and
+`Expires: 0`, a listed hashed JS/CSS asset is
+`public, max-age=31536000, immutable`, and a missing `/assets/...js` is a 404.
 No Firebase or service worker setup is needed.
+
+`client/test/e2e/updates.e2e.cjs` runs this whole cycle automatically against
+two real builds (A → B → rollback to A) with Playwright and Chromium:
+`node client/test/e2e/updates.e2e.cjs` from the repository root. It overwrites
+`client/dist` and uses a temporary database.
 
 ### Update smoke test in staging
 
@@ -380,7 +400,9 @@ No Firebase or service worker setup is needed.
    mobile safe areas, and browser back/forward restoration.
 
 The guard intentionally errs toward confirmation after edits or button-based
-actions, even when a save may have completed. It stores no draft or credentials.
-If login fields are already populated when a deployment is detected, the
-user must confirm before losing those values. Tabs opened before this feature
-was installed acquire the checker on their next ordinary navigation or reload.
+actions on the current page, even when a save may have completed; moving to
+another page starts afresh. Editors with their own dirty state register it with
+`useUnsavedWork()`. It stores no drafts. On the sign-in screen, typed values
+block a background reload; pressing Sign In updates first and restores the
+email (never the password). Tabs opened before this feature was installed
+acquire the checker on their next ordinary navigation or reload.

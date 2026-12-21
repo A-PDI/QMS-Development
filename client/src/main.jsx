@@ -7,6 +7,7 @@ import { msalInstance, isEntraConfigured } from './lib/msalConfig'
 import { installWorkGuard } from './lib/updateWork'
 import { startChecks } from './lib/updates'
 import ApplicationUpdates from './components/ApplicationUpdates'
+import AppErrorBoundary from './components/AppErrorBoundary'
 import App from './App'
 import './index.css'
 
@@ -20,14 +21,20 @@ const queryClient = new QueryClient({
   },
 })
 
+// One update manager per tab, started outside React so Strict Mode's double
+// effects can't start it twice. startChecks() is idempotent.
 installWorkGuard(queryClient)
 startChecks()
 
 const appTree = (
   <QueryClientProvider client={queryClient}>
     <ToastProvider>
-      <App />
-      <ApplicationUpdates />
+      <AppErrorBoundary>
+        <App />
+      </AppErrorBoundary>
+      <AppErrorBoundary quiet>
+        <ApplicationUpdates />
+      </AppErrorBoundary>
     </ToastProvider>
   </QueryClientProvider>
 )
