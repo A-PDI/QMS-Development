@@ -5,6 +5,8 @@ import { InteractionStatus } from '@azure/msal-browser'
 import { isEntraConfigured, loginRequest } from '../lib/msalConfig'
 import { setAuth, getToken } from '../lib/auth'
 import { useToast } from '../hooks/useToast'
+import { check, mountLogin } from '../lib/updates'
+import { resetLoginWork } from '../lib/updateWork'
 import api from '../lib/api'
 
 // ── Microsoft Entra sign-in ───────────────────────────────────────────────────
@@ -28,22 +30,23 @@ function EntraLogin() {
     ) {
       setExchanging(true)
       setError(null)
-      instance
-        .acquireTokenSilent({ ...loginRequest, account: accounts[0] })
-        .then(response => api.post('/auth/entra', { idToken: response.idToken }))
-        .then(({ data }) => {
-          setAuth(data.token, data.user)
-          navigate('/', { replace: true })
-        })
-        .catch(err => {
-          const msg =
-            err?.response?.data?.error ||
-            'Sign-in failed. Your account may not have access to this application.'
-          setError(msg)
-          // Clear the MSAL session so the user can try again cleanly
-          instance.logoutRedirect({ onRedirectNavigate: () => false })
-        })
-        .finally(() => setExchanging(false))
+      check(true).then(allowed => {
+        if (!allowed) return
+        return instance.acquireTokenSilent({ ...loginRequest, account: accounts[0] })
+          .then(response => api.post('/auth/entra', { idToken: response.idToken }))
+          .then(({ data }) => {
+            setAuth(data.token, data.user)
+            navigate('/', { replace: true })
+          })
+          .catch(err => {
+            const msg =
+              err?.response?.data?.error ||
+              'Sign-in failed. Your account may not have access to this application.'
+            setError(msg)
+            // Clear the MSAL session so the user can try again cleanly
+            instance.logoutRedirect({ onRedirectNavigate: () => false })
+          })
+      }).finally(() => setExchanging(false))
     }
   }, [accounts, inProgress, instance, navigate, exchanging])
 
@@ -69,7 +72,7 @@ function EntraLogin() {
   return (
     <LoginShell error={error}>
       <button
-        onClick={() => { setError(null); instance.loginRedirect(loginRequest) }}
+        onClick={async () => { setError(null); if (await check(true)) instance.loginRedirect(loginRequest) }}
         className="w-full flex items-center justify-center gap-3 py-3 px-4 rounded-lg text-white text-sm font-semibold transition-opacity hover:opacity-90 min-h-[44px]"
         style={{ backgroundColor: '#0078D4' }}
       >
@@ -100,7 +103,9 @@ function LocalLogin() {
     e.preventDefault()
     setLoading(true)
     try {
+      if (!await check(true)) return
       const { data } = await api.post('/auth/login', form)
+      resetLoginWork()
       setAuth(data.token, data.user)
       navigate('/', { replace: true })
     } catch (err) {
@@ -153,7 +158,7 @@ function LocalLogin() {
 // ── Shared login card shell ───────────────────────────────────────────────────
 function LoginShell({ children, error }) {
   return (
-    <div className="min-h-screen bg-pdi-navy flex items-center justify-center p-4">
+    <div data-login="" className="min-h-screen bg-pdi-navy flex items-center justify-center p-4">
       <div className="bg-white rounded-xl shadow-xl w-full max-w-sm p-6 sm:p-8">
         <div className="text-center mb-8">
           <div className="text-3xl font-bold text-pdi-navy">PDI</div>
@@ -174,11 +179,17 @@ function LoginShell({ children, error }) {
 // Picks the right login form automatically based on whether Entra credentials
 // are configured. No further setup required for either mode.
 export default function Login() {
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    resetLoginWork()
+    return mountLogin(() => setReady(true))
+  }, [])
   const navigate = useNavigate()
 
   useEffect(() => {
     if (getToken()) navigate('/', { replace: true })
   }, [navigate])
 
+  if (!ready) return <LoginShell>Checking for updates…</LoginShell>
   return isEntraConfigured ? <EntraLogin /> : <LocalLogin />
 }

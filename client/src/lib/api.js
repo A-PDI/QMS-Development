@@ -1,7 +1,22 @@
 import axios from 'axios'
+import { beginOperation, busy, workRevision, writeFailed } from './updateWork'
+import { sessionExpired } from './updates'
 import { clearAuth } from './auth'
 
+const transport = axios.getAdapter(axios.defaults.adapter)
 const api = axios.create({
+  async adapter(config) {
+    if (config.method === 'get') return transport(config)
+    const done = beginOperation()
+    try {
+      return await transport(config)
+    } catch (error) {
+      if (!config.url.startsWith('/auth/')) writeFailed()
+      throw error
+    } finally {
+      done()
+    }
+  },
   baseURL: '/api',
   headers: { 'Content-Type': 'application/json' },
 })
@@ -21,10 +36,11 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (res) => res,
   (err) => {
-    if (err.response?.status === 401) {
+    if (err.response?.status === 401 && err.config?.headers?.Authorization === `Bearer ${localStorage.getItem('pdi_token')}`) {
       clearAuth()
-      // Give any in-flight UI a tick to unmount cleanly before navigating
-      setTimeout(() => { window.location.href = '/login' }, 0)
+      // A delayed 401 must never navigate away from an active editor.
+      if (busy() || workRevision()) sessionExpired()
+      else window.location.replace('/login')
     }
     return Promise.reject(err)
   }

@@ -327,3 +327,60 @@ If you just want the stakeholder to poke around without touching Azure at all,
 build the client with the `VITE_ENTRA_*` variables blank — the app
 automatically falls back to email/password (`admin@pdi.com` + whatever
 `ADMIN_PASSWORD` you seeded).
+
+## Application releases and browser updates
+
+Use the existing client build and restart Express with the complete matching
+`client/dist` directory. Stage files away from the live server to avoid removing
+assets during a build. Keep the previous artifact for rollback. Restore that
+artifact and restart to get its original version. Rebuilding the same commit
+makes a new build with a new UUID and UTC timestamp.
+
+- Render Blueprint sets `QMS_RELEASE_FILE=/var/pdi-data/releases.json` on the
+  persistent disk. Apply this setting once to an existing manually managed
+  service. Render's demo auth uses development mode, so this setting enables
+  release numbering independently of auth.
+- Windows/PM2 production defaults to `server/data/releases.json`. Set
+  `QMS_RELEASE_FILE` to an absolute persistent path if replacing that folder.
+  Keep the file writable, back it up alongside the database, and keep one
+  writer per ledger. There is no database migration.
+- A first production start assigns the next patch in the major/minor line in
+  `client/package.json` (1.0.0 starts at 1.0.1). Change that base with
+  `npm version 1.1.0 --no-git-tag-version` in client for a new line. Commit the
+  package and lock files together. Restarts reuse the build ID mapping. A
+  release that fails after allocation may leave a gap. Development and test
+  builds use the package version and never consume a release number.
+- For a pipeline promoting a single artifact across independent environments,
+  run `node server/clientHosting.js /persistent/path/releases.json` from the
+  repository root once after the build in the packaging job. Distribute the
+  same stamped dist everywhere. Use a single persistent pipeline ledger,
+  initialized from production if switching from startup allocation. Independent
+  rebuilds with separate ledgers cannot coordinate numbers.
+
+Express serves the assigned version in HTML and `/version.json` from one
+startup snapshot. Preserve its cache headers through IIS, proxies and CDNs.
+Verify a direct GET of `/ncrs/new` and `/login` returns revalidating HTML,
+`/version.json` is no-store, and a listed hashed JS/CSS asset is immutable.
+No Firebase or service worker setup is needed.
+
+### Update smoke test in staging
+
+1. Open release A on the login screen and in two signed-in tabs in separate
+   browser contexts for logged-out and signed-in users. Start an NCR with
+   text and staged photos. Leave another tab on a bookmarked route.
+2. Deploy B to staging. Focus the tabs. An untouched login screen refreshes
+   automatically. An active signed-in tab prompts within five minutes.
+   Check the badge details against A before updating and B afterward.
+3. Defer for 15 minutes. Try Update Now while editing and return to work.
+   Verify the draft remains. Test a slow upload and a failed save. Explicit
+   discard must wait for writes and ask again after a failed write or new edit.
+   Updating the clean tab must preserve its URL and session.
+4. Test offline/online, a missing asset, session expiry and a rollback to A.
+   Verify retry recovery and no reload loop. Check Entra and local login,
+   mobile safe areas, and browser back/forward restoration.
+
+The guard intentionally errs toward confirmation after edits or button-based
+actions, even when a save may have completed. It stores no draft or credentials.
+If login fields are already populated when a deployment is detected, the
+user must confirm before losing those values. Tabs opened before this feature
+was installed acquire the checker on their next ordinary navigation or reload.

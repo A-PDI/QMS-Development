@@ -4,6 +4,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MsalProvider } from '@azure/msal-react'
 import { ToastProvider } from './contexts/ToastContext'
 import { msalInstance, isEntraConfigured } from './lib/msalConfig'
+import { installWorkGuard } from './lib/updateWork'
+import { startChecks } from './lib/updates'
+import ApplicationUpdates from './components/ApplicationUpdates'
 import App from './App'
 import './index.css'
 
@@ -17,10 +20,14 @@ const queryClient = new QueryClient({
   },
 })
 
+installWorkGuard(queryClient)
+startChecks()
+
 const appTree = (
   <QueryClientProvider client={queryClient}>
     <ToastProvider>
       <App />
+      <ApplicationUpdates />
     </ToastProvider>
   </QueryClientProvider>
 )

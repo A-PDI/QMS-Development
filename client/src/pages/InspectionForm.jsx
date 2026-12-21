@@ -1,3 +1,4 @@
+import { beginOperation } from '../lib/updateWork'
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { Save, CheckSquare, ChevronDown, ChevronUp, Paperclip, PlusCircle, X, Printer, Mail, Loader2, AlertTriangle, Bell, ImagePlus, Trash2, Pencil, Check, Circle } from 'lucide-react'
@@ -293,6 +294,7 @@ export default function InspectionForm() {
   const [showAlertModal, setShowAlertModal] = useState(false)
   const [completedInspectionId, setCompletedInspectionId] = useState(null)
   const [completing, setCompleting] = useState(false)
+  const finishDelay = useRef(null)
   const saveTimer = useRef(null)
   const initialLoad = useRef(true)
   const bulkUploadRef = useRef(null)
@@ -436,7 +438,10 @@ export default function InspectionForm() {
     if (initialLoad.current) return
     setSaveState('saving')
     clearTimeout(saveTimer.current)
+    finishDelay.current?.()
+    finishDelay.current = beginOperation()
     saveTimer.current = setTimeout(async () => {
+      finishDelay.current()
       try {
         // Keep status in sync while editing: once any item has a disposition (but
         // not all), the inspection is "Partially Complete"; with none it is a
@@ -509,8 +514,11 @@ export default function InspectionForm() {
     const files = Array.from(e.target.files || [])
     e.target.value = ''
     if (!files.length) return
-    const resized = await Promise.all(files.map(resizeImageFile))
-    await handleUpload(resized)
+    const done = beginOperation()
+    try {
+      const resized = await Promise.all(files.map(resizeImageFile))
+      await handleUpload(resized)
+    } finally { done() }
   }
 
   function trackUpload(key, delta) {
@@ -697,6 +705,7 @@ export default function InspectionForm() {
   async function handleSavePartial() {
     setCompleting(true)
     clearTimeout(saveTimer.current)
+    finishDelay.current?.()
     try {
       await update.mutateAsync({
         id,
@@ -811,6 +820,7 @@ export default function InspectionForm() {
 
     setCompleting(true)
     clearTimeout(saveTimer.current)
+    finishDelay.current?.()
     try {
       const hasAccepted = detectAcceptedItems(sharedSectionData) || items.some(itemData =>
         getItemDisposition(itemData) === 'ACCEPTED' ||

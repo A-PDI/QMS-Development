@@ -1,3 +1,4 @@
+import { beginOperation, leavingForUpdate } from '../lib/updateWork'
 import { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, X, Save, Search, Link, Plus, Loader2 } from 'lucide-react'
@@ -162,7 +163,11 @@ export default function NCREditor() {
   // Warn before closing the tab with unsaved changes.
   useEffect(() => {
     if (!dirty) return
-    const warn = e => { e.preventDefault(); e.returnValue = '' }
+    const warn = e => {
+      if (leavingForUpdate()) return
+      e.preventDefault()
+      e.returnValue = ''
+    }
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty])
@@ -243,6 +248,7 @@ export default function NCREditor() {
     const problem = contentProblem(content)
     if (problem) { showToast(problem, 'error'); return }
 
+    const done = beginOperation()
     setSaving(true)
     try {
       // 1. The NCR itself.
@@ -291,6 +297,7 @@ export default function NCREditor() {
     } catch (err) {
       showToast(await apiErrorMessage(err, 'Save failed'), 'error')
     } finally {
+      done()
       setSaving(false)
       setSaveStatus('')
     }

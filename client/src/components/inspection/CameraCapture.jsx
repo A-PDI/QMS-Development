@@ -1,3 +1,4 @@
+import { beginOperation } from '../../lib/updateWork'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Images, Loader2, RotateCcw, X, AlertTriangle, Check } from 'lucide-react'
@@ -116,7 +117,9 @@ export default function CameraCapture({ photos = [], onCapture, onPickLibrary, o
     const name = capturedPhotoName(new Date(), sequenceRef.current)
     setFlash(true)
     setTimeout(() => setFlash(false), 120)
+    const done = beginOperation()
     canvas.toBlob((blob) => {
+      done()
       if (!blob) return
       onCapture?.(new File([blob], name, { type: 'image/jpeg', lastModified: Date.now() }))
     }, 'image/jpeg', JPEG_QUALITY)

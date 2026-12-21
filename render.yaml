@@ -31,6 +31,8 @@ services:
         value: 22.11.0
       - key: PORT
         value: 3001
+      - key: QMS_RELEASE_FILE
+        value: /var/pdi-data/releases.json
       - key: SQLITE_PATH
         value: /var/pdi-data/inspection.db
       - key: UPLOAD_DIR
