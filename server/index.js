@@ -171,11 +171,8 @@ const serveClient = IS_PROD || fs.existsSync(clientDist);
 
 if (serveClient) {
   if (fs.existsSync(clientDist)) {
-    app.use(express.static(clientDist));
-    // Serve React app for all non-API routes (SPA client-side routing)
-    app.get('*', (req, res) => {
-      res.sendFile(path.join(clientDist, 'index.html'));
-    });
+    const ledger = process.env.QMS_RELEASE_FILE || (IS_PROD ? path.join(__dirname, 'data', 'releases.json') : null);
+    require('./clientHosting').mountClient(app, clientDist, ledger);
     if (!IS_PROD) {
       console.log('[Startup] Serving built client from client/dist (demo / single-port mode).');
     }

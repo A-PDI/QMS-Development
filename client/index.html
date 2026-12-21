@@ -3,6 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <script>
+      // A tab can receive old HTML just as its entry bundle disappears.
+      // Keep recovery independent of React and never auto-reload an editor.
+      window.addEventListener('error', function (event) {
+        if (event.target.type !== 'module') return
+        const root = document.getElementById('root')
+        if (!root || root.hasChildNodes()) return
+        root.textContent = 'The application could not load. Check your connection and try again. '
+        const retry = document.createElement('button')
+        retry.textContent = 'Retry'
+        retry.onclick = function () { location.reload() }
+        root.appendChild(retry)
+      }, true)
+    </script>
     <title>PDI Inspection Management System</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />

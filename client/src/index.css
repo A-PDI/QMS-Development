@@ -50,7 +50,7 @@
   /* The page's scroll area: content stops above the home indicator and the
      browser's bottom chrome instead of hiding underneath it. */
   .app-scroll-area {
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    margin-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
     padding-right: env(safe-area-inset-right, 0px);
   }
 
