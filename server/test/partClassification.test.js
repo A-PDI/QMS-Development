@@ -122,6 +122,8 @@ test('common abbreviations and synonyms are recognised', () => {
   assertLoads('Crank', 'PDI-IQI-014');
   assertLoads('Cyl Liner', 'PDI-IQI-002');
   assertLoads('Wrist Pin', 'PDI-IQI-003');
+  // HD alone means heavy duty as often as head: only CYL HD is a cylinder head.
+  assertLoads('HD Clutch', 'PDI-IQI-009');
 });
 
 test('the words that matched are reported in the description’s own spelling', () => {
