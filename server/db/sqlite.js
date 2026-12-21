@@ -404,6 +404,43 @@ function migrateSchema() {
        ON injector_repair_result_deltas(repair_attempt_id)`,
     `CREATE INDEX IF NOT EXISTS idx_injector_reports_identity_datetime
        ON injector_test_reports(part_number COLLATE NOCASE, serial_number COLLATE NOCASE, test_datetime)`,
+    // The inspection type a person confirmed for a part number. One row per
+    // part number (trimmed, upper case), shared by every user. The form is
+    // stored by form number so the confirmation outlives form revisions; it
+    // is resolved to the active revision when used. Only people write here —
+    // nothing automated creates or changes a row.
+    `CREATE TABLE IF NOT EXISTS part_classifications (
+      id TEXT PRIMARY KEY,
+      part_number TEXT NOT NULL,
+      part_number_key TEXT NOT NULL UNIQUE,
+      form_no TEXT NOT NULL,
+      component_type TEXT,
+      description TEXT,
+      source TEXT NOT NULL DEFAULT 'user_confirmed',
+      confirmed_by TEXT,
+      confirmed_by_name TEXT,
+      confirmed_at TEXT NOT NULL,
+      updated_by TEXT,
+      updated_by_name TEXT,
+      updated_at TEXT NOT NULL
+    )`,
+    // Append-only record of every confirmation, correction and removal.
+    `CREATE TABLE IF NOT EXISTS part_classification_history (
+      id TEXT PRIMARY KEY,
+      classification_id TEXT,
+      part_number TEXT NOT NULL,
+      part_number_key TEXT NOT NULL,
+      action TEXT NOT NULL CHECK (action IN ('confirmed', 'corrected', 'removed')),
+      old_form_no TEXT,
+      new_form_no TEXT,
+      description TEXT,
+      reason TEXT,
+      actor_id TEXT,
+      actor_name TEXT,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_part_classification_history_key
+       ON part_classification_history(part_number_key, created_at)`,
   ];
   for (const sql of tableMigrations) {
     try { rawDb.exec(sql); } catch (_) {}
