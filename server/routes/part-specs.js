@@ -13,6 +13,7 @@ const {
 const {
   classifyProductType, partNumberKey, activeTemplateForForm, formLabel,
 } = require('../services/partClassification');
+const { reviewTemplate, reviewAll, carryForward } = require('../services/specRevisions');
 
 const SPEC_ADMIN_ROLES = ['admin', 'qc_manager'];
 const PRODUCT_FAMILY_MAX = 120;
@@ -422,13 +423,17 @@ function loadPartWithForm(id) {
   return { ...row, spec_data: parseJson(row.spec_data, {}), template_sections: parseJson(row.template_sections, {}) };
 }
 
-/** The other part numbers in a part's family (same component type). */
+/**
+ * The other part numbers in a part's family (same component type). Rows on a
+ * retired form revision are left out: specs recorded for a retired revision
+ * are kept as they were, for the inspections made on it.
+ */
 function familyCandidates(source) {
   const parts = db.all(
     `SELECT ps.id, ps.part_number, ps.description, ps.product_family, ps.template_id, ps.spec_data,
             t.component_type, t.form_no, t.title AS template_title
      FROM part_specs ps JOIN inspection_templates t ON t.id = ps.template_id
-     WHERE LOWER(TRIM(t.component_type)) = LOWER(TRIM(?))`,
+     WHERE LOWER(TRIM(t.component_type)) = LOWER(TRIM(?)) AND t.active = 1`,
     [source.component_type || '']
   );
   return findFamilyCandidates(source, parts).map(p => ({ ...p, spec_data: parseJson(p.spec_data, {}) }));
@@ -569,6 +574,47 @@ router.post('/:id/propagate', async (req, res, next) => {
       };
     }));
     res.json({ source_id: source.id, results });
+  } catch (err) { next(err); }
+});
+
+// ── Form revisions: bringing specs forward ──────────────────────────────────
+
+// GET /api/part-specs/revision-review?template_id=
+// Part numbers whose specs were saved on an earlier revision of a form, and
+// for each: the points that can be brought forward unchanged, the points
+// that need review because the form changed, and the points the current
+// revision no longer has. Without template_id, every active form is checked.
+// Changes nothing.
+router.get('/revision-review', async (req, res, next) => {
+  try {
+    if (!SPEC_ADMIN_ROLES.includes(req.user?.role)) return next(new AppError('Unauthorized', 403));
+    const rules = await loadRules();
+    if (req.query.template_id) {
+      const one = reviewTemplate(db, rules, String(req.query.template_id));
+      if (!one) return next(new AppError('Active inspection form not found', 404, 'NOT_FOUND'));
+      return res.json({ forms: one.parts.length ? [one] : [] });
+    }
+    res.json({ forms: reviewAll(db, rules) });
+  } catch (err) { next(err); }
+});
+
+// POST /api/part-specs/revision-carry-forward   { template_id, part_numbers?: [] }
+// Copy the compatible specs onto the current revision (recomputed here, not
+// taken from the client). Never replaces a spec the revision already has and
+// never writes a point under review.
+router.post('/revision-carry-forward', async (req, res, next) => {
+  try {
+    if (!SPEC_ADMIN_ROLES.includes(req.user?.role)) return next(new AppError('Unauthorized', 403));
+    const templateId = String(req.body?.template_id || '');
+    if (!templateId) return next(new AppError('template_id is required', 400, 'VALIDATION_ERROR'));
+    const partNumbers = req.body?.part_numbers;
+    if (partNumbers !== undefined && !Array.isArray(partNumbers)) {
+      return next(new AppError('part_numbers must be a list', 400, 'VALIDATION_ERROR'));
+    }
+    const rules = await loadRules();
+    const result = carryForward(db, rules, templateId, { partNumbers: partNumbers || null });
+    if (!result) return next(new AppError('Active inspection form not found', 404, 'NOT_FOUND'));
+    res.json(result);
   } catch (err) { next(err); }
 });
 
